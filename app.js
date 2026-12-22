@@ -1,7 +1,7 @@
 import { questions } from './questions.js';
 import { descriptions } from './results.js';
 import { scoreAnswers } from './scoring.js';
-import { analyticsEnabled } from './analytics-config.js';
+import { analyticsEnabled, analyticsEndpoint } from './analytics-config.js';
 
 const app = document.querySelector('#app');
 let answers = Array(questions.length).fill(null);
@@ -174,10 +174,12 @@ function renderResult() {
       button.disabled = true;
       status.textContent = 'Сохраняем…';
       try {
-        const response = await fetch('./api/results', {
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(questions)));
+        const version = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('').slice(0,16);
+        const response = await fetch(analyticsEndpoint, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({...payload, interest: includeInterest ? interest.value || null : null}),
+          body: JSON.stringify({...payload, version, interest: includeInterest ? interest.value || null : null}),
           credentials: 'omit'
         });
         if (!response.ok) throw new Error('save failed');
