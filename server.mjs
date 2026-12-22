@@ -14,6 +14,7 @@ if (!password || password.length < 16) throw new Error('Set ADMIN_PASSWORD (at l
 if (topics.length !== questions.length) throw new Error('Question/topic mapping mismatch');
 const dbPath = resolve(process.env.RESULTS_DB || './private-data/results.sqlite');
 mkdirSync(dirname(dbPath), {recursive:true, mode:0o700});
+const allowedOrigin = 'https://englatati.github.io';
 const version = createHash('sha256').update(JSON.stringify(questions)).digest('hex').slice(0,16);
 const db = new DatabaseSync(dbPath);
 db.exec(`PRAGMA journal_mode=WAL;
@@ -78,20 +79,35 @@ function adminPage(stats,selected) {
 const server = http.createServer(async (req,res)=>{
  try {
   const url = new URL(req.url,'http://localhost');
-  if (req.method==='GET' && url.pathname==='/analytics-config.js') return send(res,200,'text/javascript','export const analyticsEnabled = true;');
+  if (req.method==='GET' && url.pathname==='/analytics-config.js') return send(res,200,'text/javascript','export const analyticsEnabled = true; export const analyticsEndpoint = "./api/results";');
   if (req.method==='GET' && files.has(url.pathname)) {
    const [name,mime] = files.get(url.pathname);
    return send(res,200,mime,readFileSync(resolve(root,name)));
   }
+  if (url.pathname==='/api/results') {
+   const origin = req.headers.origin;
+   const crossSite = req.headers['sec-fetch-site'] === 'cross-site';
+   if(origin === allowedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin',allowedOrigin);
+    res.setHeader('Vary','Origin');
+   } else if (crossSite || (origin && req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+    return json(res,403,{error:'origin not allowed'});
+   }
+   if(req.method === 'OPTIONS') {
+    if(origin !== allowedOrigin) return json(res,403,{error:'origin not allowed'});
+    res.writeHead(204, {'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'});
+    return res.end();
+   }
+  }
   if (url.pathname==='/api/results' && req.method==='POST'){
    if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||'')) return json(res,415,{error:'JSON required'});
-   if(req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site'])) return json(res,403,{error:'cross-site'});
    let size=0, chunks=[];
    for await(const chunk of req){size+=chunk.length;if(size>4096)return json(res,413,{error:'too large'});chunks.push(chunk);}
    let p; try{p=JSON.parse(Buffer.concat(chunks).toString())}catch{return json(res,400,{error:'invalid JSON'});}
    if(!p || typeof p!=='object' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(p.id||'')
       || !Array.isArray(p.answers) || p.answers.length!==questions.length || !p.answers.every(a=>Number.isInteger(a)&&a>=0&&a<=3)
       || ![null,'yes','maybe','no'].includes(p.interest ?? null)) return json(res,400,{error:'invalid submission'});
+   if(p.version !== version) return json(res,409,{error:'question version mismatch'});
    const result = scoreAnswers(questions,p.answers);
    const saved=insert.run(p.id,version,new Date().toISOString(),JSON.stringify(p.answers),result.level,JSON.stringify(result.scores),p.interest??null);
    if(saved.changes===0) return json(res,409,{error:'attempt mismatch'});
