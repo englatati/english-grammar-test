@@ -1,10 +1,14 @@
 import { questions } from './questions.js';
 import { descriptions } from './results.js';
 import { scoreAnswers } from './scoring.js';
+import { analyticsEnabled } from './analytics-config.js';
 
 const app = document.querySelector('#app');
 let answers = Array(questions.length).fill(null);
 let current = 0;
+let shareAnonymous = false;
+let attemptId = null;
+let sent = false;
 const note = 'Этот результат показывает только уровень грамматики. Он не оценивает разговорную речь, понимание английского на слух, произношение или активный словарный запас. Для точного определения общего уровня нужна дополнительная диагностика.';
 
 function focusHeading() {
@@ -18,14 +22,20 @@ function welcome() {
     <h1 tabindex="-1">Проверьте свою<br class="desktop-break"> грамматику английского</h1>
     <p class="lead">50 вопросов от базового уровня до B2. Тест поможет предварительно определить, насколько уверенно вы владеете английской грамматикой.</p>
     <div class="start-row"><button class="primary" id="start">Начать тест <span aria-hidden="true">→</span></button><span class="time">Примерное время: 10–15 минут</span></div>
+    ${analyticsEnabled ? `<label class="analytics-consent"><input type="checkbox" id="share-anonymous"> Разрешаю сохранить мои ответы и результат в обезличенной статистике для улучшения программы обучения. Участие добровольное.</label>` : ''}
     <p class="disclaimer">Это не полноценное определение уровня английского: тест проверяет только грамматику. Разговорную речь, понимание на слух и активный словарный запас лучше проверить отдельно.</p>
   </section>`;
-  document.querySelector('#start').addEventListener('click', start);
+  document.querySelector('#start').addEventListener('click', () => {
+    shareAnonymous = document.querySelector('#share-anonymous')?.checked === true;
+    start();
+  });
 }
 
 function start() {
   answers = Array(questions.length).fill(null);
   current = 0;
+  attemptId = analyticsEnabled ? crypto.randomUUID() : null;
+  sent = false;
   renderQuestion();
 }
 
@@ -112,6 +122,14 @@ function renderResult() {
     <div class="scores">${scores.map((score, i) => `<div class="score-row"><span>${labels[i]}</span><span class="score-track" aria-hidden="true"><span style="width:${score / maxima[i] * 100}%"></span></span><strong>${score} / ${maxima[i]}</strong></div>`).join('')}</div>
     <p class="disclaimer">${note}</p>
     ${mistakesMarkup}
+    ${analyticsEnabled ? `<section class="analytics-survey">
+      <h2>Помогите улучшить программу</h2>
+      <p>По желанию ответьте на один вопрос. Результат теста уже доступен. Имя, email и телефон не запрашиваются.</p>
+      <label for="interest">Вам интересны групповые занятия английским?</label>
+      <select id="interest"><option value="">Не отвечать</option><option value="yes">Да</option><option value="maybe">Возможно</option><option value="no">Нет</option></select>
+      <button class="secondary" id="send-anonymous">Поделиться ответами анонимно</button>
+      <p id="analytics-status" role="status" aria-live="polite"></p>
+    </section>` : ''}
     <div class="result-actions">
       <button class="secondary copy-result" id="copy-result">Скопировать результат для преподавателя</button>
       <span class="copy-status" id="copy-status" role="status" aria-live="polite"></span>
@@ -138,8 +156,46 @@ function renderResult() {
     }
   });
 
-  document.querySelector('#restart').addEventListener('click', start);
+  document.querySelector('#restart').addEventListener('click', () => {
+    if (!analyticsEnabled) return start();
+    shareAnonymous = false;
+    welcome();
+    focusHeading();
+  });
+  if (analyticsEnabled) {
+    const button = document.querySelector('#send-anonymous');
+    const status = document.querySelector('#analytics-status');
+    const interest = document.querySelector('#interest');
+    const payload = { id: attemptId, answers: [...answers] };
+    let busy = false;
+    async function send(includeInterest = false) {
+      if (busy) return;
+      busy = true;
+      button.disabled = true;
+      status.textContent = 'Сохраняем…';
+      try {
+        const response = await fetch('./api/results', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({...payload, interest: includeInterest ? interest.value || null : null}),
+          credentials: 'omit'
+        });
+        if (!response.ok) throw new Error('save failed');
+        sent = true;
+        status.textContent = 'Спасибо! Анонимный результат сохранён.';
+        button.textContent = 'Сохранить ответ на опрос';
+      } catch {
+        status.textContent = 'Не удалось сохранить статистику. Ваш результат теста доступен. Попробуйте ещё раз, если хотите.';
+      } finally {
+        busy = false;
+        button.disabled = false;
+      }
+    }
+    button.addEventListener('click', () => send(true));
+    if (shareAnonymous && !sent) void send();
+  }
   focusHeading();
 }
 
 welcome();
+
